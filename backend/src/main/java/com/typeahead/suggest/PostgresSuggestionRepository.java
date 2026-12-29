@@ -2,6 +2,7 @@ package com.typeahead.suggest;
 
 import java.util.List;
 
+import com.typeahead.dataset.DatasetProperties;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -10,7 +11,10 @@ public class PostgresSuggestionRepository implements SuggestionRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
-    public PostgresSuggestionRepository(JdbcTemplate jdbcTemplate) {
+    private final int indexedLength;
+
+    public PostgresSuggestionRepository(JdbcTemplate jdbcTemplate, DatasetProperties dataset) {
+        this.indexedLength = dataset.prefixMaxLength();
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -20,7 +24,7 @@ public class PostgresSuggestionRepository implements SuggestionRepository {
             """
             SELECT query_text, total_count
             FROM query_prefixes
-            WHERE prefix = ?
+            WHERE prefix = left(?, ?) AND starts_with(normalized_query, ?)
             ORDER BY total_count DESC, query_text ASC, query_id ASC
             LIMIT ?
             """,
@@ -28,7 +32,7 @@ public class PostgresSuggestionRepository implements SuggestionRepository {
                 resultSet.getString("query_text"),
                 resultSet.getLong("total_count")
             ),
-            normalizedPrefix,
+            normalizedPrefix, indexedLength, normalizedPrefix,
             limit
         );
     }

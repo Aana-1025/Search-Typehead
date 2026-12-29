@@ -88,7 +88,7 @@ def verify():
         assert replies == [{"message": "Searched"}] * 24
         call("/search", "different", key, expected=409)
         assert call("/batch/debug")["queueSize"] == 1
-        print("PASS: 24 concurrent submissions with one key queued one event", flush=True)
+        print("PASS: 24 submissions across 8 clients with one key queued one event", flush=True)
     # The first JVM was killed without a graceful shutdown or a flush.
     with server():
         assert call("/batch/debug")["queueSize"] == 1
@@ -116,6 +116,20 @@ def verify():
         assert call("/trending?window=24h")["items"][0]["recentCount"] == 2
         call("/search", query, key)
         assert call("/batch/flush")["status"] == "SKIPPED_EMPTY"
+        # Queries sharing their indexed prefix must remain distinct beyond it.
+        common = "z" * 49 + "🐾"
+        for suffix in ("a", "b"):
+            call("/search", common + suffix)
+        assert call("/batch/flush")["uniqueQueryCount"] == 2
+        assert call("/suggest?q=" + quote(common))["count"] == 2
+        long_prefix = "/suggest?q=" + quote(common + "a")
+        assert call(long_prefix)["suggestions"] == [{"query": common + "a", "count": 1}]
+        assert call(long_prefix)["source"] == "postgres"
+        # An expired key may represent a new search, even before periodic cleanup.
+        sql("UPDATE search_receipts SET received_at = now() - interval '25 hours'")
+        call("/search", "different", key)
+        assert call("/batch/flush")["rawEventCount"] == 1
+        print("PASS: long Unicode prefix lookup and retry key expiry")
         print("PASS: crash recovery, rollback, event-time buckets, cache eviction and replay after commit")
 
 

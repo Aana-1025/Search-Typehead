@@ -58,7 +58,7 @@ public class RedisSuggestionCache {
         return ttlSeconds == null ? -1L : ttlSeconds;
     }
 
-    public void delete(String redisKey) {
-        stringRedisTemplate.delete(redisKey);
+    public void delete(List<String> redisKeys) {
+        stringRedisTemplate.delete(redisKeys);
     }
 }

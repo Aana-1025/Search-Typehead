@@ -1,12 +1,15 @@
 package com.typeahead.batch;
 
+import jakarta.validation.constraints.Positive;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
 
+@Validated
 @ConfigurationProperties(prefix = "app.batch")
 public record BatchWriteProperties(
     boolean enabled,
-    long flushIntervalMs,
-    int maxEvents,
-    int maxDrainEvents
+    @Positive long flushIntervalMs,
+    @Positive int maxEvents,
+    @Positive int maxDrainEvents
 ) {
 }

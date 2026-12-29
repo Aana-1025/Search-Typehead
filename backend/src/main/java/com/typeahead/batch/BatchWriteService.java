@@ -4,16 +4,15 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.TreeMap;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.annotation.PreDestroy;
 
@@ -130,13 +129,14 @@ public class BatchWriteService {
     private BatchFlushResult drainAggregateWriteAndAudit() {
         Instant startedAt = Instant.now();
         UUID batchId = UUID.randomUUID();
-        List<SearchEvent> events = new ArrayList<>();
+        AtomicInteger eventCount = new AtomicInteger();
         // All workers acquire query row locks in the same order.
         Map<String, AggregatedSearchUpdate> updates = new TreeMap<>();
         BatchFlushResult result;
         try {
             result = transactionTemplate.execute(status -> {
-                events.addAll(searchEventQueue.drain(batchWriteProperties.maxDrainEvents()));
+                List<SearchEvent> events = searchEventQueue.drain(batchWriteProperties.maxDrainEvents());
+                eventCount.set(events.size());
                 if (events.isEmpty()) {
                     return new BatchFlushResult(batchId, 0, 0, 0, startedAt, Instant.now(),
                         BatchFlushStatus.SKIPPED_EMPTY);
@@ -153,7 +153,7 @@ public class BatchWriteService {
             });
         } catch (RuntimeException failure) {
             // The rolled-back DELETE makes events available again. Never enqueue a second copy.
-            BatchFlushResult failed = new BatchFlushResult(batchId, events.size(), updates.size(),
+            BatchFlushResult failed = new BatchFlushResult(batchId, eventCount.get(), updates.size(),
                 0, startedAt, Instant.now(), BatchFlushStatus.FAILED);
             try {
                 batchFlushAuditRepository.insertAudit(failed);
@@ -186,7 +186,7 @@ public class BatchWriteService {
             try {
                 cacheInvalidationService.invalidateQueryPrefixes(normalizedQuery, datasetProperties.prefixMaxLength());
             } catch (RuntimeException exception) {
-                LOGGER.warn("BATCH_FLUSH cache invalidation failed normalizedQuery={}", normalizedQuery, exception);
+                LOGGER.warn("Batch committed but Redis eviction failed", exception);
             }
         }
     }

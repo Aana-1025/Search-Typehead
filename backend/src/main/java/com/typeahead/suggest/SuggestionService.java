@@ -32,7 +32,8 @@ public class SuggestionService {
         metricsCounters.incrementSuggestionRequests();
 
         String normalizedPrefix = DatasetNormalizer.normalizeQuery(rawPrefix);
-        if (normalizedPrefix.isEmpty()) {
+        if (normalizedPrefix.isEmpty() || normalizedPrefix.indexOf(0) >= 0
+            || normalizedPrefix.codePointCount(0, normalizedPrefix.length()) > 256) {
             return emptyResponse();
         }
 
