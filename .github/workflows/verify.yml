@@ -40,3 +40,5 @@ jobs:
       - name: Build the React client
         working-directory: frontend
         run: npm ci && npm run build
+      - name: Seed 100K queries, benchmark reads and test crash recovery
+        run: python3 scripts/verify_system.py

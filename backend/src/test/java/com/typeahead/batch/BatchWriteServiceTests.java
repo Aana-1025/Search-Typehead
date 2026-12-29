@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -39,6 +40,16 @@ class BatchWriteServiceTests {
     @Mock
     private TransactionTemplate transactionTemplate;
 
+    @BeforeEach
+    void executeFlushTransaction() {
+        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
+                invocation.getArgument(0);
+            return callback.doInTransaction(null);
+        });
+    }
+
     @Test
     void aggregatesRepeatedQueriesIntoOneDatabaseWritePerUniqueQuery() {
         BatchWriteService batchWriteService = new BatchWriteService(
@@ -61,12 +72,6 @@ class BatchWriteServiceTests {
             .thenReturn(new StoredSearchQuery(11L, "batch test iphone", "batch test iphone", 12L, 12.0));
         when(batchWriteRepository.upsertQuery("iphone", "iphone", 1L))
             .thenReturn(new StoredSearchQuery(12L, "iphone", "iphone", 50L, 50.0));
-        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
-                invocation.getArgument(0);
-            return callback.doInTransaction(null);
-        });
 
         BatchFlushResult result = batchWriteService.flushNow();
 
@@ -126,12 +131,6 @@ class BatchWriteServiceTests {
         ));
         when(batchWriteRepository.upsertQuery("iphone", "iphone", 1L))
             .thenThrow(new IllegalStateException("db failure"));
-        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
-                invocation.getArgument(0);
-            return callback.doInTransaction(null);
-        });
 
         org.assertj.core.api.Assertions.assertThatThrownBy(batchWriteService::flushNow)
             .isInstanceOf(IllegalStateException.class)
@@ -159,12 +158,6 @@ class BatchWriteServiceTests {
         ));
         when(batchWriteRepository.upsertQuery("iphone", "iphone", 1L))
             .thenReturn(new StoredSearchQuery(7L, "iphone", "iphone", 20L, 20.0));
-        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
-                invocation.getArgument(0);
-            return callback.doInTransaction(null);
-        });
 
         batchWriteService.scheduledFlush();
 
