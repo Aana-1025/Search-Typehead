@@ -43,6 +43,9 @@ class TypeaheadApplicationTests {
     private SearchRepository searchRepository;
 
     @MockBean
+    private com.typeahead.batch.SearchEventQueue queue;
+
+    @MockBean
     private BatchWriteRepository batchWriteRepository;
 
     @MockBean

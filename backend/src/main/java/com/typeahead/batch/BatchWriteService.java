@@ -4,13 +4,15 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.annotation.PreDestroy;
 
@@ -37,6 +39,7 @@ public class BatchWriteService {
     private final BatchFlushAuditRepository batchFlushAuditRepository;
     private final CacheInvalidationService cacheInvalidationService;
     private final TransactionTemplate transactionTemplate;
+    private final AtomicInteger arrivals = new AtomicInteger();
     private final AtomicBoolean flushInProgress = new AtomicBoolean(false);
     private final ExecutorService flushExecutor = Executors.newSingleThreadExecutor();
 
@@ -67,17 +70,23 @@ public class BatchWriteService {
         );
     }
 
-    public void triggerAsyncFlushIfNeeded(int queueSize) {
-        if (!batchWriteProperties.enabled() || queueSize < batchWriteProperties.maxEvents()) {
+    public void triggerAsyncFlushIfNeeded() {
+        if (!batchWriteProperties.enabled() || arrivals.incrementAndGet() < batchWriteProperties.maxEvents()) {
             return;
         }
 
         if (flushInProgress.compareAndSet(false, true)) {
-            flushExecutor.submit(this::flushWithLockHeld);
+            try {
+                flushExecutor.execute(this::flushWithLockHeld);
+            } catch (RejectedExecutionException stopping) {
+                flushInProgress.set(false);
+                LOGGER.warn("Writer stopping, pending events will be picked up on restart");
+            }
         }
     }
 
-    @Scheduled(fixedDelayString = "${app.batch.flush-interval-ms:5000}")
+    @Scheduled(fixedDelayString = "${app.batch.flush-interval-ms:5000}",
+        initialDelayString = "${app.batch.flush-interval-ms:5000}")
     public void scheduledFlush() {
         if (!batchWriteProperties.enabled()) {
             return;
@@ -109,6 +118,8 @@ public class BatchWriteService {
 
     private BatchFlushResult flushWithLockHeld() {
         try {
+            // A local scheduling hint only. PostgreSQL owns the actual backlog.
+            arrivals.set(0);
             return drainAggregateWriteAndAudit();
         } finally {
             flushInProgress.set(false);
@@ -118,115 +129,56 @@ public class BatchWriteService {
     private BatchFlushResult drainAggregateWriteAndAudit() {
         Instant startedAt = Instant.now();
         UUID batchId = UUID.randomUUID();
-        List<SearchEvent> drainedEvents = searchEventQueue.drain(batchWriteProperties.maxDrainEvents());
-
-        if (drainedEvents.isEmpty()) {
-            return new BatchFlushResult(batchId, 0, 0, 0, startedAt, Instant.now(), BatchFlushStatus.SKIPPED_EMPTY);
-        }
-
-        Map<String, AggregatedSearchUpdate> aggregatedUpdates = aggregate(drainedEvents);
-
+        AtomicInteger eventCount = new AtomicInteger();
+        // All workers acquire query row locks in the same order.
+        Map<String, AggregatedSearchUpdate> updates = new TreeMap<>();
+        BatchFlushResult result;
         try {
-            BatchFlushResult successResult = transactionTemplate.execute(transactionStatus -> {
-                BatchFlushResult flushedResult = flushAggregatedUpdates(
-                    batchId,
-                    startedAt,
-                    drainedEvents.size(),
-                    aggregatedUpdates
-                );
-                batchFlushAuditRepository.insertAudit(flushedResult);
-                return flushedResult;
-            });
-
-            if (successResult == null) {
-                throw new IllegalStateException("Batch flush transaction returned no result");
-            }
-
-            invalidateCaches(aggregatedUpdates.keySet());
-            logResult(successResult);
-            return successResult;
-        } catch (RuntimeException exception) {
-            searchEventQueue.requeueAll(drainedEvents);
-            BatchFlushResult failedResult = new BatchFlushResult(
-                batchId,
-                drainedEvents.size(),
-                aggregatedUpdates.size(),
-                0,
-                startedAt,
-                Instant.now(),
-                BatchFlushStatus.FAILED
-            );
-            try {
-                batchFlushAuditRepository.insertAudit(failedResult);
-            } catch (RuntimeException auditException) {
-                LOGGER.warn("BATCH_FLUSH audit write failed batchId={}", batchId, auditException);
-            }
-            logFailure(failedResult, exception);
-            throw exception;
-        }
-    }
-
-    private BatchFlushResult flushAggregatedUpdates(
-        UUID batchId,
-        Instant startedAt,
-        int rawEventCount,
-        Map<String, AggregatedSearchUpdate> aggregatedUpdates
-    ) {
-        LocalDateTime bucketStart = LocalDateTime.ofInstant(startedAt, ZoneOffset.UTC).truncatedTo(ChronoUnit.HOURS);
-        long dbWriteCount = 0;
-
-        for (AggregatedSearchUpdate aggregatedUpdate : aggregatedUpdates.values()) {
-            StoredSearchQuery updatedQuery = batchWriteRepository.upsertQuery(
-                aggregatedUpdate.queryText(),
-                aggregatedUpdate.normalizedQuery(),
-                aggregatedUpdate.countDelta()
-            );
-            batchWriteRepository.replacePrefixes(updatedQuery, datasetProperties.prefixMaxLength());
-            batchWriteRepository.upsertActivityBucket(
-                updatedQuery.id(),
-                bucketStart,
-                BUCKET_GRANULARITY,
-                aggregatedUpdate.countDelta()
-            );
-            dbWriteCount++;
-        }
-
-        return new BatchFlushResult(
-            batchId,
-            rawEventCount,
-            aggregatedUpdates.size(),
-            dbWriteCount,
-            startedAt,
-            Instant.now(),
-            BatchFlushStatus.SUCCESS
-        );
-    }
-
-    private Map<String, AggregatedSearchUpdate> aggregate(List<SearchEvent> drainedEvents) {
-        Map<String, AggregatedSearchUpdate> aggregatedUpdates = new LinkedHashMap<>();
-
-        for (SearchEvent searchEvent : drainedEvents) {
-            aggregatedUpdates.compute(
-                searchEvent.normalizedQuery(),
-                (normalizedQuery, existing) -> {
-                    if (existing == null) {
-                        return new AggregatedSearchUpdate(
-                            searchEvent.queryText(),
-                            normalizedQuery,
-                            1L
-                        );
-                    }
-
-                    return new AggregatedSearchUpdate(
-                        searchEvent.queryText(),
-                        normalizedQuery,
-                        existing.countDelta() + 1L
-                    );
+            result = transactionTemplate.execute(status -> {
+                List<SearchEvent> events = searchEventQueue.drain(batchWriteProperties.maxDrainEvents());
+                eventCount.set(events.size());
+                if (events.isEmpty()) {
+                    return new BatchFlushResult(batchId, 0, 0, 0, startedAt, Instant.now(),
+                        BatchFlushStatus.SKIPPED_EMPTY);
                 }
-            );
+                for (SearchEvent event : events) {
+                    updates.computeIfAbsent(event.normalizedQuery(), ignored -> new AggregatedSearchUpdate())
+                        .add(event);
+                }
+                updates.forEach(this::writeQuery);
+                BatchFlushResult success = new BatchFlushResult(batchId, events.size(), updates.size(),
+                    updates.size(), startedAt, Instant.now(), BatchFlushStatus.SUCCESS);
+                batchFlushAuditRepository.insertAudit(success);
+                return success;
+            });
+        } catch (RuntimeException failure) {
+            // The rolled-back DELETE makes events available again. Never enqueue a second copy.
+            BatchFlushResult failed = new BatchFlushResult(batchId, eventCount.get(), updates.size(),
+                0, startedAt, Instant.now(), BatchFlushStatus.FAILED);
+            try {
+                batchFlushAuditRepository.insertAudit(failed);
+            } catch (RuntimeException auditFailure) {
+                failure.addSuppressed(auditFailure);
+            }
+            logFailure(failed, failure);
+            throw failure;
         }
+        if (result == null) {
+            throw new IllegalStateException("Batch transaction returned no result");
+        }
+        if (result.status() == BatchFlushStatus.SUCCESS) {
+            invalidateCaches(updates.keySet());
+            logResult(result);
+        }
+        return result;
+    }
 
-        return aggregatedUpdates;
+    private void writeQuery(String normalizedQuery, AggregatedSearchUpdate update) {
+        StoredSearchQuery query = batchWriteRepository.upsertQuery(
+            update.queryText, normalizedQuery, update.count);
+        batchWriteRepository.replacePrefixes(query, datasetProperties.prefixMaxLength());
+        update.hourlyCounts.forEach((hour, delta) ->
+            batchWriteRepository.upsertActivityBucket(query.id(), hour, BUCKET_GRANULARITY, delta));
     }
 
     private void invalidateCaches(Iterable<String> normalizedQueries) {
@@ -234,7 +186,7 @@ public class BatchWriteService {
             try {
                 cacheInvalidationService.invalidateQueryPrefixes(normalizedQuery, datasetProperties.prefixMaxLength());
             } catch (RuntimeException exception) {
-                LOGGER.warn("BATCH_FLUSH cache invalidation failed normalizedQuery={}", normalizedQuery, exception);
+                LOGGER.warn("Batch committed but Redis eviction failed", exception);
             }
         }
     }
@@ -266,10 +218,17 @@ public class BatchWriteService {
         );
     }
 
-    private record AggregatedSearchUpdate(
-        String queryText,
-        String normalizedQuery,
-        long countDelta
-    ) {
+    private static final class AggregatedSearchUpdate {
+        private final Map<LocalDateTime, Long> hourlyCounts = new TreeMap<>();
+        private String queryText;
+        private long count;
+
+        void add(SearchEvent event) {
+            queryText = event.queryText();
+            count++;
+            LocalDateTime hour = LocalDateTime.ofInstant(event.createdAt(), ZoneOffset.UTC)
+                .truncatedTo(ChronoUnit.HOURS);
+            hourlyCounts.merge(hour, 1L, Long::sum);
+        }
     }
 }

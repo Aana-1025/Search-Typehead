@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -25,6 +26,9 @@ import com.typeahead.search.StoredSearchQuery;
 class BatchWriteServiceTests {
 
     @Mock
+    private SearchEventQueue searchEventQueue;
+
+    @Mock
     private BatchWriteRepository batchWriteRepository;
 
     @Mock
@@ -36,9 +40,18 @@ class BatchWriteServiceTests {
     @Mock
     private TransactionTemplate transactionTemplate;
 
+    @BeforeEach
+    void executeFlushTransaction() {
+        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
+                invocation.getArgument(0);
+            return callback.doInTransaction(null);
+        });
+    }
+
     @Test
     void aggregatesRepeatedQueriesIntoOneDatabaseWritePerUniqueQuery() {
-        SearchEventQueue searchEventQueue = new SearchEventQueue();
         BatchWriteService batchWriteService = new BatchWriteService(
             new BatchWriteProperties(true, 5000, 500, 5000),
             new DatasetProperties(false, "", 1000, 50),
@@ -49,20 +62,16 @@ class BatchWriteServiceTests {
             transactionTemplate
         );
 
-        searchEventQueue.enqueue(new SearchEvent("batch test iphone", "batch test iphone", java.time.Instant.now()));
-        searchEventQueue.enqueue(new SearchEvent("batch test iphone", "batch test iphone", java.time.Instant.now()));
-        searchEventQueue.enqueue(new SearchEvent("iphone", "iphone", java.time.Instant.now()));
+        when(searchEventQueue.drain(5000)).thenReturn(java.util.List.of(
+            new SearchEvent("batch test iphone", "batch test iphone", java.time.Instant.EPOCH),
+            new SearchEvent("batch test iphone", "batch test iphone", java.time.Instant.EPOCH),
+            new SearchEvent("iphone", "iphone", java.time.Instant.EPOCH)
+        ));
 
         when(batchWriteRepository.upsertQuery("batch test iphone", "batch test iphone", 2L))
             .thenReturn(new StoredSearchQuery(11L, "batch test iphone", "batch test iphone", 12L, 12.0));
         when(batchWriteRepository.upsertQuery("iphone", "iphone", 1L))
             .thenReturn(new StoredSearchQuery(12L, "iphone", "iphone", 50L, 50.0));
-        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
-                invocation.getArgument(0);
-            return callback.doInTransaction(null);
-        });
 
         BatchFlushResult result = batchWriteService.flushNow();
 
@@ -84,12 +93,11 @@ class BatchWriteServiceTests {
         verify(batchFlushAuditRepository).insertAudit(any(BatchFlushResult.class));
         verify(cacheInvalidationService).invalidateQueryPrefixes("batch test iphone", 50);
         verify(cacheInvalidationService).invalidateQueryPrefixes("iphone", 50);
-        assertThat(searchEventQueue.size()).isZero();
+        verify(searchEventQueue).drain(5000);
     }
 
     @Test
     void emptyFlushDoesNothingSafely() {
-        SearchEventQueue searchEventQueue = new SearchEventQueue();
         BatchWriteService batchWriteService = new BatchWriteService(
             new BatchWriteProperties(true, 5000, 500, 5000),
             new DatasetProperties(false, "", 1000, 50),
@@ -107,8 +115,7 @@ class BatchWriteServiceTests {
     }
 
     @Test
-    void recordsFailedAuditAndRequeuesEventsWhenDatabaseWriteFails() {
-        SearchEventQueue searchEventQueue = new SearchEventQueue();
+    void recordsFailureWithoutDuplicatingEventsWhenDatabaseWriteFails() {
         BatchWriteService batchWriteService = new BatchWriteService(
             new BatchWriteProperties(true, 5000, 500, 5000),
             new DatasetProperties(false, "", 1000, 50),
@@ -119,15 +126,11 @@ class BatchWriteServiceTests {
             transactionTemplate
         );
 
-        searchEventQueue.enqueue(new SearchEvent("iphone", "iphone", java.time.Instant.now()));
+        when(searchEventQueue.drain(5000)).thenReturn(java.util.List.of(
+            new SearchEvent("iphone", "iphone", java.time.Instant.EPOCH)
+        ));
         when(batchWriteRepository.upsertQuery("iphone", "iphone", 1L))
             .thenThrow(new IllegalStateException("db failure"));
-        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
-                invocation.getArgument(0);
-            return callback.doInTransaction(null);
-        });
 
         org.assertj.core.api.Assertions.assertThatThrownBy(batchWriteService::flushNow)
             .isInstanceOf(IllegalStateException.class)
@@ -135,12 +138,11 @@ class BatchWriteServiceTests {
 
         verify(batchFlushAuditRepository).insertAudit(any(BatchFlushResult.class));
         verify(cacheInvalidationService, never()).invalidateQueryPrefixes(any(), anyInt());
-        assertThat(searchEventQueue.size()).isEqualTo(1);
+        verify(searchEventQueue, never()).enqueue(any(), any());
     }
 
     @Test
     void scheduledNonEmptyFlushWritesAuditRow() {
-        SearchEventQueue searchEventQueue = new SearchEventQueue();
         BatchWriteService batchWriteService = new BatchWriteService(
             new BatchWriteProperties(true, 5000, 500, 5000),
             new DatasetProperties(false, "", 1000, 50),
@@ -151,20 +153,16 @@ class BatchWriteServiceTests {
             transactionTemplate
         );
 
-        searchEventQueue.enqueue(new SearchEvent("iphone", "iphone", java.time.Instant.now()));
+        when(searchEventQueue.drain(5000)).thenReturn(java.util.List.of(
+            new SearchEvent("iphone", "iphone", java.time.Instant.EPOCH)
+        ));
         when(batchWriteRepository.upsertQuery("iphone", "iphone", 1L))
             .thenReturn(new StoredSearchQuery(7L, "iphone", "iphone", 20L, 20.0));
-        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            org.springframework.transaction.support.TransactionCallback<BatchFlushResult> callback =
-                invocation.getArgument(0);
-            return callback.doInTransaction(null);
-        });
 
         batchWriteService.scheduledFlush();
 
         verify(batchFlushAuditRepository).insertAudit(any(BatchFlushResult.class));
         verify(cacheInvalidationService).invalidateQueryPrefixes("iphone", 50);
-        assertThat(searchEventQueue.size()).isZero();
+        verify(searchEventQueue).drain(5000);
     }
 }

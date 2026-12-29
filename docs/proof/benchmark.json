@@ -1,0 +1,25 @@
+{
+  "workflow_run": "https://github.com/Aana-1025/Search-Typehead/actions/runs/52603406144",
+  "commit": "11111fd25c971c246048a2e3cb30ad1de1ad95c1",
+  "dataset": {
+    "queries": 100000,
+    "prefix_rows": 4369342
+  },
+  "clients": 16,
+  "first_pass": {
+    "requests": 1000,
+    "cache_hits": 0,
+    "requests_per_second": 524.9,
+    "p50_ms": 19.79,
+    "p95_ms": 42.24,
+    "p99_ms": 527.82
+  },
+  "repeat_pass": {
+    "requests": 10000,
+    "cache_hits": 10000,
+    "requests_per_second": 2232.6,
+    "p50_ms": 6.39,
+    "p95_ms": 12.97,
+    "p99_ms": 17.9
+  }
+}

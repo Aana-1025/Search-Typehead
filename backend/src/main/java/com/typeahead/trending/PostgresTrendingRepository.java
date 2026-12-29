@@ -1,6 +1,7 @@
 package com.typeahead.trending;
 
-import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.Instant;
 import java.util.List;
 
@@ -39,7 +40,7 @@ public class PostgresTrendingRepository implements TrendingRepository {
                     (double) recentCount
                 );
             },
-            Timestamp.from(cutoffInclusive)
+            LocalDateTime.ofInstant(cutoffInclusive, ZoneOffset.UTC)
         );
     }
 }

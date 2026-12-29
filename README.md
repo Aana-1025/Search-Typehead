@@ -1,234 +1,161 @@
-# Search Typeahead System
+<div align="center">
+  <img src="frontend/src/assets/suggestion-cat-logo.png" alt="" width="88">
+  <h1>Search Typeahead</h1>
+  <p><strong>Ranked autocomplete, recent trends and searches that survive a restart.</strong></p>
+  <p>
+    <a href="https://github.com/Aana-1025/Search-Typehead/actions/workflows/verify.yml"><img alt="Build and system tests" src="https://github.com/Aana-1025/Search-Typehead/actions/workflows/verify.yml/badge.svg?branch=main"></a>
+    <img alt="Java 21" src="https://img.shields.io/badge/Java-21-f5ccd8?style=flat">
+    <img alt="Spring Boot" src="https://img.shields.io/badge/Spring_Boot-ccebd6?style=flat">
+    <img alt="PostgreSQL 16" src="https://img.shields.io/badge/PostgreSQL-16-cddffc?style=flat">
+    <img alt="Redis 7" src="https://img.shields.io/badge/Redis-7-ffd1cc?style=flat">
+    <img alt="React" src="https://img.shields.io/badge/React-dfd6fc?style=flat">
+  </p>
+  <p>
+    <a href="#run-it-locally">Quick start</a> ·
+    <a href="#try-it">Walkthrough</a> ·
+    <a href="docs/architecture.md">Architecture</a> ·
+    <a href="docs/api.md">API</a> ·
+    <a href="docs/performance-report.md">Benchmarks</a>
+  </p>
+</div>
 
-Created by Antara Sanjay Utane  
-Email: [antarautane11@gmail.com](mailto:antarautane11@gmail.com)
+Type **iph** and the app suggests *iphone* and *iphone 15*. Search for a phrase nobody has used before, and it can become a suggestion a few seconds later.
 
-## Project Overview
-This project implements a search typeahead system similar to the suggestion experience in search engines and e-commerce sites. Users can type a prefix, receive up to 10 ranked suggestions, submit a search, and then observe eventual count updates and trending results after batch processing. The implementation uses PostgreSQL for durable storage, Redis for repeated prefix caching, and an in-memory batch queue for write aggregation.
+I built this project to explore a question behind that small delay. **What happens if the server stops after it says “Searched” but before it updates the rankings?** The API saves each accepted search in PostgreSQL first. A background worker can pick up unfinished work after a restart.
 
-The assignment-core implementation in this repository is:
-- PostgreSQL + Flyway for schema and durable data
-- Redis for suggestion caching
-- Spring Boot for API and batch coordination
-- React + Vite for the final UI
-- An in-memory batch queue for eventual count updates
+<p align="center">
+  <img src="docs/screenshots/02-iph-suggestions.png" width="880" alt="Pastel search interface showing ranked suggestions for iph with search counts">
+</p>
 
-Future production upgrades such as OpenSearch, Kafka, Redis Cluster, Prometheus, and Grafana are documented as tradeoffs and next steps, but they are not part of the current implementation.
+## Try it
 
-## Tech Stack
-- Frontend: React + Vite
-- Backend: Java 21 + Spring Boot
-- Database: PostgreSQL
-- Migration: Flyway
-- Cache: Redis
-- Local orchestration: Docker Compose
-- Dataset: Synthetic 100,000 query CSV
+1. Type `spring boot`. Use **↑** and **↓** to move between suggestions, **Enter** to search and **Esc** to close the list.
+2. Submit a new phrase such as `pink cloud espresso`. The API confirms the submission as soon as the event is durable.
+3. Wait for the next batch, normally about five seconds, then type `pink cloud`. The new phrase appears with its count. The trending panel shows recent activity separately from lifetime popularity.
 
-## Features
-- 100,000 synthetic query dataset generated into `data/queries.csv`
-- Dataset loader for `search_queries` and `query_prefixes`
-- Prefix suggestions backed by normalized prefix lookup
-- Maximum 10 suggestions per request
-- Suggestions begin with the normalized prefix
-- Count-based ranking for returned suggestions
-- Mixed-case, empty-query, and no-match handling
-- React UI with debounced suggestion fetches
-- Search submission with `POST /search`
-- Search submission through the Search button and Enter key
-- Loading, error, empty-query, and no-results UI states
-- Keyboard-friendly search submission through the Enter key
-- Display of dummy search response after submission
-- Batch-written count updates through an in-memory queue
-- Redis cache checked before PostgreSQL
-- Logical consistent hashing for cache-node routing
-- Cache TTL plus invalidation after successful writes
-- Cache routing inspection through `/cache/debug`
-- Batch write aggregation to collapse repeated queries
-- Trending searches from time-window activity buckets
-- Metrics summary for cache and write behavior
-- Final pastel UI with screenshots for the submission pack
+<details>
+<summary><strong>See the original search flow in screenshots</strong></summary>
 
-## Architecture
-```text
-React UI
-  -> Spring Boot API
-     -> Redis cache for suggestions
-        -> PostgreSQL query_prefixes fallback
+| Home and trending | Multi-word results |
+| --- | --- |
+| ![Home screen](docs/screenshots/01-home-trending.png) | ![Spring Boot results](docs/screenshots/03-spring-boot-suggestions.png) |
 
-POST /search
-  -> in-memory queue
-     -> batch writer
-        -> PostgreSQL search_queries + query_prefixes
-        -> query_activity_buckets
-        -> cache invalidation
+| No match yet | Search accepted | After the batch |
+| --- | --- | --- |
+| ![Empty result](docs/screenshots/06-fresh-query-no-results.png) | ![Submission confirmation](docs/screenshots/07-fresh-query-search-response.png) | ![New suggestion](docs/screenshots/08-fresh-query-added-suggestion.png) |
+
+</details>
+
+## Under the hood
+
+```mermaid
+flowchart TD
+    UI["React search box"] -->|GET /suggest| Read["Normalize prefix"]
+    Read --> Cache{"Redis hit?"}
+    Cache -->|Yes| Results["Up to 10 suggestions"]
+    Cache -->|No| Index["PostgreSQL prefix index"]
+    Index --> Results
+    UI -->|POST /search| Inbox["Durable search queue"]
+    Inbox --> Batch["Group by query and UTC hour"]
+    Batch --> Index
+    Batch --> Trends["Hourly activity"]
+    Batch -->|After commit| Evict["Evict affected cache keys"]
 ```
 
-Read path:
-- The React UI calls `GET /suggest?q=<prefix>`.
-- Spring Boot normalizes the prefix and looks for a routed Redis entry first.
-- On a cache miss, the backend reads PostgreSQL `query_prefixes`, returns the result, and populates Redis.
+| Engineering question | Implementation |
+| --- | --- |
+| How do retries avoid double counting? | An optional UUID in `Idempotency-Key` deduplicates matching retries for 24 hours, even after a flush. |
+| What if the worker fails halfway through? | The [writer](backend/src/main/java/com/typeahead/batch/BatchWriteService.java) commits counts, prefixes, hourly activity, audit and queue removal together. A rollback restores the pending events. |
+| What happens to a long query? | PostgreSQL indexes the first 50 Unicode code points. Longer prefixes use a literal filter and bypass Redis. |
+| What if Redis is unavailable? | The API reads PostgreSQL. The three cache owners are logical partitions on one Redis instance. |
 
-Write path:
-- The UI calls `POST /search` with a query string.
-- The backend validates and normalizes the query, enqueues it, and returns `{ "message": "Searched" }` immediately.
+[Read the transaction walkthrough](docs/architecture.md) · [Explore the limits](docs/design-tradeoffs.md)
 
-Cache path:
-- Suggestion lookups are routed onto logical cache nodes using consistent hashing.
-- Cached prefixes use TTL and are invalidated after successful updates for affected prefixes.
+## Measurements
 
-Batch path:
-- A scheduled/manual batch writer drains the in-memory queue.
-- Repeated normalized queries are aggregated before PostgreSQL writes.
-- Successful flushes update search counts, prefix counts, activity buckets, and audit rows.
+[GitHub Actions run #4](https://github.com/Aana-1025/Search-Typehead/actions/runs/52603406144) loaded **100,000 synthetic queries** and **4,369,342 prefix rows**. The benchmark used 16 HTTP clients on the same runner as the API.
 
-Trending path:
-- `GET /trending` reads aggregated activity from `query_activity_buckets` within a selected time window and joins `search_queries` for total counts and display text.
+| GET /suggest | Requests | Cache hits | Requests/s | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First pass | 1,000 | 0 | 524.9 | 19.79 ms | 42.24 ms | 527.82 ms |
+| Repeated prefixes | 10,000 | 10,000 | 2232.6 | 6.39 ms | 12.97 ms | 17.9 ms |
 
-Metrics path:
-- `GET /metrics/summary` combines in-memory counters with durable PostgreSQL aggregates to summarize cache usage, write aggregation, and database table sizes.
+The second pass reuses the same 1,000 prefixes ten times. These are local read measurements on synthetic data. The first pass includes JVM warm-up.
 
-More detail is available in [docs/architecture.md](docs/architecture.md).
+[Method, environment and raw numbers](docs/performance-report.md) · [System test](scripts/verify_system.py) · [Read benchmark](scripts/benchmark.py)
 
-## Database Schema
-The core tables are:
-- `search_queries`: one row per normalized search query with display text and durable total count
-- `query_prefixes`: prefix expansion table used to serve fast prefix suggestions
-- `query_activity_buckets`: time-window bucket table used for trending calculations
-- `batch_flush_audit`: audit trail for successful batch flushes
-- `processed_kafka_offsets`: reserved table for a future Kafka-based ingestion path
+## Run it locally
 
-## APIs
-The backend exposes the following endpoints:
-- `GET /health`
-- `GET /suggest?q=iph`
-- `POST /search`
-- `GET /cache/debug?prefix=iph`
-- `GET /batch/debug`
-- `POST /batch/flush`
-- `GET /trending?window=24h&limit=5`
-- `GET /metrics/summary`
+Install **JDK 21**, **Docker Compose v2** and **Node.js 22** with npm. The Maven wrapper and the 100,000-query synthetic CSV are included. Python 3.10+ is optional for the benchmark.
 
-Clean endpoint documentation lives in [docs/api.md](docs/api.md).
+### 1. Start PostgreSQL and Redis
 
-Example proof files used in the documentation:
-- [docs/proof/cache-debug-iph.json](docs/proof/cache-debug-iph.json)
-- [docs/proof/batch-flush-success.json](docs/proof/batch-flush-success.json)
-- [docs/proof/trending-output.json](docs/proof/trending-output.json)
-- [docs/proof/metrics-summary.json](docs/proof/metrics-summary.json)
-- [docs/proof/db-search-query-count.txt](docs/proof/db-search-query-count.txt)
-- [docs/proof/db-prefix-count.txt](docs/proof/db-prefix-count.txt)
-
-## UI Screenshots
-
-### 1. Home Page with Trending Searches
-This screen shows the final pastel search UI with the Trending Searches section. Trending results are generated from recent search activity.
-
-![Home page with trending searches](docs/screenshots/01-home-trending.png)
-
-### 2. Prefix Suggestions for `iph`
-This screen shows typeahead suggestions for the prefix `iph`. The system returns ranked suggestions that start with the typed prefix.
-
-![Suggestions for iph](docs/screenshots/02-iph-suggestions.png)
-
-### 3. Prefix Suggestions for `spring boot`
-This screen shows suggestions for a multi-word prefix. It proves that the system supports normalized prefix matching beyond single-word queries.
-
-![Suggestions for spring boot](docs/screenshots/03-spring-boot-suggestions.png)
-
-### 4. Fresh Query Initially Has No Suggestions
-This screen shows a fresh query, `ppppp`, before it exists in the suggestion dataset. The UI correctly displays the no-results state.
-
-![Fresh query no results](docs/screenshots/06-fresh-query-no-results.png)
-
-### 5. Search Submission Response
-After clicking the Search button for `ppppp`, the UI displays `Response: Searched`. This proves that the search submission flow is working.
-
-![Fresh query search response](docs/screenshots/07-fresh-query-search-response.png)
-
-### 6. Fresh Query Added as Suggestion
-After the batch update and refresh, the fresh query `ppppp` appears as a suggestion with count `1`. This proves eventual count update and prefix-table refresh.
-
-![Fresh query added suggestion](docs/screenshots/08-fresh-query-added-suggestion.png)
-
-The fresh-query sequence proves:
-- the new query initially had no suggestions
-- the user submitted it through Search
-- after batch update and refresh it appeared as a suggestion
-
-## Local Setup
-Start Docker services:
-
-```powershell
-docker compose up -d
+```sh
+git clone https://github.com/Aana-1025/Search-Typehead.git
+cd Search-Typehead
+docker compose up -d --wait
 ```
 
-Run the backend:
+### 2. Start the API and import the dataset once
 
-```powershell
-cd backend
-.\mvnw.cmd spring-boot:run
-```
-
-Run the frontend:
-
-```powershell
-cd frontend
-npm run dev
-```
-
-Generate the dataset:
-
-```powershell
-python .\data\generate_dataset.py --rows 100000 --output .\data\queries.csv
-```
-
-Load the dataset:
+From the repository root in PowerShell:
 
 ```powershell
 cd backend
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.arguments=--app.dataset.load=true --app.dataset.path=../data/queries.csv"
 ```
 
-Run backend tests:
+On macOS or Linux:
 
-```powershell
+```sh
 cd backend
-.\mvnw.cmd test
+sh mvnw spring-boot:run "-Dspring-boot.run.arguments=--app.dataset.load=true --app.dataset.path=../data/queries.csv"
 ```
 
-Build the frontend:
+Wait for **Total time taken** in the backend log. Populating millions of prefix rows can take several minutes. Import requires an empty database and refuses to overwrite existing searches.
 
-```powershell
+**On subsequent starts**, run `.\mvnw.cmd spring-boot:run` on Windows or `sh mvnw spring-boot:run` on macOS/Linux from `backend/`. Omit the import flags.
+
+### 3. Start the UI
+
+In another terminal from the repository root:
+
+```sh
 cd frontend
-npm run build
+npm ci
+npm run dev
 ```
 
-## Performance Report Summary
-The saved proof in [docs/proof/metrics-summary.json](docs/proof/metrics-summary.json) shows:
-- Cache hit rate: `0.2692307692307692` (about `26.92%`)
-- Suggestion request count: `312`
-- PostgreSQL read count: `228`
-- Batch raw events processed: `73`
-- Unique query writes: `44`
-- Estimated DB writes avoided: `29`
-- Database rows:
-  - `searchQueries`: `100020`
-  - `queryPrefixes`: `4369591`
-  - `activityBuckets`: `30`
-  - `batchAuditRows`: `44`
+Open [the search page](http://localhost:5173) or [try the API directly](http://localhost:8082/suggest?q=iph). To stop, press Ctrl+C in both terminals and run `docker compose down` at the root. The named database volume persists.
 
-These numbers demonstrate:
-- repeated prefix reads benefit from Redis
-- repeated searches can be collapsed into fewer PostgreSQL writes
-- prefix-table storage is large but simple to query for the assignment
+## Explore the API
 
-If exact p95 latency is needed, it can be measured separately with the smoke script or a dedicated load tool. This repository currently includes `scripts/perf-smoke.ps1` as a lightweight verification script rather than a full benchmarking harness.
+| Request | What to look for |
+| --- | --- |
+| `GET /suggest?q=iph` | Repeat the request and check whether the source changes from `postgres` to `cache`. |
+| `POST /search` | Send `{"query":"pink cloud espresso"}`. A matching retry with the same key returns the same response. |
+| `GET /batch/debug` and `POST /batch/flush` | Inspect the backlog or process one batch immediately. |
+| `GET /trending?window=24h&limit=5` | Compare recent activity with lifetime counts. |
+| `GET /metrics/summary` | Inspect cache hits, PostgreSQL reads, grouped updates and row counts. |
 
-The full write-up is available in [docs/performance-report.md](docs/performance-report.md).
+[All endpoints and response examples](docs/api.md)
 
-## Additional Documentation
-- [Architecture](docs/architecture.md)
-- [API Reference](docs/api.md)
-- [Performance Report](docs/performance-report.md)
-- [Design Tradeoffs](docs/design-tradeoffs.md)
-- [Submission Checklist](docs/submission-checklist.md)
+## Verify your changes
+
+| Directory | Command |
+| --- | --- |
+| `backend/` | `.\mvnw.cmd verify` in PowerShell or `sh mvnw verify` on macOS/Linux |
+| `frontend/` | `npm ci` followed by `npm run build` |
+| Repository root, with the seeded API running | `python scripts/benchmark.py --clients 16 --prefixes 1000 --repeats 10` |
+
+[GitHub Actions](.github/workflows/verify.yml) also uses disposable PostgreSQL and Redis services for the full system checks. The test deliberately kills its own JVM and forces a database rollback. Keep it separate from any database you care about.
+
+This is a local engineering project. Before exposing the API publicly, restrict the debug and flush endpoints and review the [deployment boundaries](docs/design-tradeoffs.md#deployment-boundary).
+
+---
+
+<div align="center">
+  <img src="frontend/src/assets/footer-heart.png" width="24" alt="">
+  <br>
+  Built by <a href="https://github.com/Aana-1025">Antara Sanjay Utane</a>
+</div>

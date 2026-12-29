@@ -13,6 +13,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.typeahead.dataset.DatasetProperties;
 import com.typeahead.suggest.SuggestionItem;
 import com.typeahead.suggest.SuggestionResponse;
 
@@ -39,7 +40,8 @@ class SuggestionCacheServiceTests {
         SuggestionCacheService suggestionCacheService = new SuggestionCacheService(
             cacheProperties,
             consistentHashRing,
-            redisSuggestionCache
+            redisSuggestionCache,
+            new DatasetProperties(false, "", 1000, 50)
         );
         String cacheKey = CacheKeyFactory.buildCacheKey("count", "iph");
         String redisKey = CacheKeyFactory.buildRedisKey(
@@ -61,7 +63,8 @@ class SuggestionCacheServiceTests {
         SuggestionCacheService suggestionCacheService = new SuggestionCacheService(
             cacheProperties,
             consistentHashRing,
-            redisSuggestionCache
+            redisSuggestionCache,
+            new DatasetProperties(false, "", 1000, 50)
         );
         List<SuggestionItem> suggestions = List.of(new SuggestionItem("iphone", 249945L));
         String cacheKey = CacheKeyFactory.buildCacheKey("count", "iph");
@@ -90,7 +93,8 @@ class SuggestionCacheServiceTests {
         SuggestionCacheService suggestionCacheService = new SuggestionCacheService(
             cacheProperties,
             consistentHashRing,
-            redisSuggestionCache
+            redisSuggestionCache,
+            new DatasetProperties(false, "", 1000, 50)
         );
         List<SuggestionItem> postgresSuggestions = List.of(new SuggestionItem("iphone", 249945L));
         String cacheKey = CacheKeyFactory.buildCacheKey("count", "iph");
@@ -118,12 +122,22 @@ class SuggestionCacheServiceTests {
         SuggestionCacheService suggestionCacheService = new SuggestionCacheService(
             new CacheProperties(false, 300, 100, List.of("cache-node-a")),
             new ConsistentHashRing(List.of("cache-node-a"), 100),
-            redisSuggestionCache
+            redisSuggestionCache,
+            new DatasetProperties(false, "", 1000, 50)
         );
 
         SuggestionResponse response = suggestionCacheService.cacheResponse("iph", List.of(), "postgres");
 
         assertThat(response).isEqualTo(new SuggestionResponse("iph", 0, List.of(), "postgres"));
+        verifyNoInteractions(redisSuggestionCache);
+    }
+
+    @Test
+    void bypassesRedisBeyondInvalidationRange() {
+        var service = new SuggestionCacheService(cacheProperties, consistentHashRing,
+            redisSuggestionCache, new DatasetProperties(false, "", 10, 2));
+        assertThat(service.getIfPresent("abc")).isNull();
+        service.cacheResponse("abc", List.of(), "postgres");
         verifyNoInteractions(redisSuggestionCache);
     }
 }

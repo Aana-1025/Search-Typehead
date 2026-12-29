@@ -21,14 +21,13 @@ spring:
           time_zone: UTC
   flyway:
     enabled: true
-    url: jdbc:postgresql://127.0.0.1:55432/typeahead
-    user: typeahead
-    password: typeahead
     locations: classpath:db/migration
   data:
     redis:
       host: 127.0.0.1
       port: 6379
+      connect-timeout: 500ms
+      timeout: 500ms
 
 management:
   health:

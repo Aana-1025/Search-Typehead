@@ -47,6 +47,7 @@ function App() {
 
   const latestRequestId = useRef(0);
   const suppressNextFetch = useRef(false);
+  const inputVersion = useRef(0);
   const postSearchRefreshTimeoutRef = useRef(null);
 
   const trimmedQuery = query.trim();
@@ -176,12 +177,13 @@ function App() {
     };
   }, [trimmedQuery]);
 
-  const scheduleRefresh = (prefix) => {
+  const scheduleRefresh = (prefix, version) => {
     if (postSearchRefreshTimeoutRef.current) {
       window.clearTimeout(postSearchRefreshTimeoutRef.current);
     }
 
     postSearchRefreshTimeoutRef.current = window.setTimeout(() => {
+      if (version !== inputVersion.current) return;
       fetchSuggestions(prefix);
       fetchTrending();
     }, POST_SEARCH_REFRESH_MS);
@@ -194,6 +196,9 @@ function App() {
       return;
     }
 
+    const version = ++inputVersion.current;
+    latestRequestId.current += 1;
+    setIsLoading(false);
     setSuccessMessage("");
     setErrorMessage("");
 
@@ -207,6 +212,7 @@ function App() {
       });
       const data = await parseJsonResponse(response);
 
+      if (version !== inputVersion.current) return;
       if (!response.ok) {
         throw new Error(data.message || "Unable to submit search.");
       }
@@ -214,28 +220,29 @@ function App() {
       setQuery(normalizedQuery);
       setIsDropdownOpen(false);
       setActiveSuggestionIndex(-1);
-      suppressNextFetch.current = true;
+      suppressNextFetch.current = normalizedQuery !== trimmedQuery;
       setSuccessMessage(`Response: ${data.message || "Searched"}`);
       await Promise.all([fetchSuggestions(normalizedQuery), fetchTrending()]);
-      scheduleRefresh(normalizedQuery);
+      if (version === inputVersion.current) scheduleRefresh(normalizedQuery, version);
     } catch (error) {
+      if (version !== inputVersion.current) return;
       setSuccessMessage("");
       setErrorMessage(error.message || "Backend is unavailable.");
     }
   };
 
   const handleSuggestionClick = async (suggestionQuery) => {
-    setQuery(suggestionQuery);
     await handleSubmit(suggestionQuery);
   };
 
   const handleTrendingClick = async (trendQuery) => {
+    inputVersion.current += 1;
     setQuery(trendQuery);
     setSuccessMessage("");
     setErrorMessage("");
     setIsDropdownOpen(true);
     setActiveSuggestionIndex(-1);
-    suppressNextFetch.current = true;
+    suppressNextFetch.current = trendQuery.trim() !== trimmedQuery;
     await fetchSuggestions(trendQuery);
   };
 
@@ -319,6 +326,15 @@ function App() {
               type="text"
               value={query}
               onChange={(event) => {
+                inputVersion.current += 1;
+                if (event.target.value.trim() !== trimmedQuery) {
+                  latestRequestId.current += 1;
+                  setIsLoading(false);
+                  setHasFetched(false);
+                  setSuggestions([]);
+                  setSuggestionCount(0);
+                  setErrorMessage("");
+                }
                 setQuery(event.target.value);
                 setSuccessMessage("");
                 setIsDropdownOpen(true);
@@ -332,6 +348,12 @@ function App() {
               }}
               placeholder="Search queries like iph or spring boot"
               autoComplete="off"
+              role="combobox"
+              aria-label="Search queries"
+              aria-controls={showSuggestionsList ? "suggestions" : undefined}
+              aria-activedescendant={
+                showSuggestionsList && activeSuggestionIndex >= 0 ? `suggestion-${activeSuggestionIndex}` : undefined
+              }
               aria-autocomplete="list"
               aria-expanded={showSuggestionsList}
             />
@@ -378,10 +400,14 @@ function App() {
             ) : null}
 
             {showSuggestionsList ? (
-              <ul className="suggestions-list" role="listbox">
+              <ul id="suggestions" className="suggestions-list" role="listbox" aria-label="Suggestions">
                 {suggestions.map((suggestion, index) => (
-                  <li key={suggestion.query}>
+                  <li key={suggestion.query} role="presentation">
                     <button
+                      id={`suggestion-${index}`}
+                      role="option"
+                      aria-selected={activeSuggestionIndex === index}
+                      tabIndex={-1}
                       type="button"
                       className={`suggestion-item${
                         activeSuggestionIndex === index ? " active" : ""

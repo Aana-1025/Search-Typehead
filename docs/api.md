@@ -1,7 +1,8 @@
 # API Documentation
 
 ## GET /health
-Purpose: basic service health check.
+
+Basic service health check.
 
 Example request:
 ```http
@@ -17,7 +18,8 @@ Example response:
 ```
 
 ## GET /suggest?q=iph
-Purpose: return up to 10 suggestions that begin with the normalized prefix.
+
+Return up to 10 suggestions that begin with the normalized prefix.
 
 Example request:
 ```http
@@ -42,15 +44,18 @@ Example response:
 Notes:
 - Mixed-case prefixes are normalized.
 - Empty or missing `q` returns an empty suggestion list.
-- Results are limited to 10 suggestions.
+- Results are limited to 10 suggestions. The first 50 code points form the indexed lookup key. Longer prefixes use a literal filter and bypass Redis.
+- The response source is `postgres` or `cache`. Empty results for indexed prefixes can be cached.
 
 ## POST /search
-Purpose: accept a search query and enqueue it for batch processing.
+
+Persist a search for asynchronous processing.
 
 Example request:
 ```http
 POST /search
 Content-Type: application/json
+Idempotency-Key: 1aa7ab94-7903-41e0-bc14-f07da274bf78
 ```
 
 ```json
@@ -67,11 +72,13 @@ Example response:
 ```
 
 Notes:
-- This endpoint acknowledges enqueue, not immediate PostgreSQL commit.
-- Count and trending updates are eventually visible after the next flush.
+- HTTP 200 follows a committed event or a matching replay. Ranking changes become visible after a successful batch and cache refresh.
+- Supply a fresh UUID per logical search and reuse it for retries. Within 24 hours the same key and normalized query count once. A conflicting query returns HTTP 409. Without a key every submission counts.
+- HTTP 400 covers malformed keys, null or blank queries, NUL, unpaired surrogates, raw inputs over 1,024 UTF-16 units or normalized queries over 256 Unicode code points.
 
 ## GET /cache/debug?prefix=iph
-Purpose: inspect Redis routing, logical node ownership, and hit/miss state for a prefix.
+
+Inspect Redis routing, logical node ownership, and hit/miss state for a prefix.
 
 Example request:
 ```http
@@ -98,7 +105,8 @@ Example response from [proof/cache-debug-iph.json](proof/cache-debug-iph.json):
 ```
 
 ## GET /batch/debug
-Purpose: inspect current queue size and batch configuration.
+
+Inspect the committed pending row count and batch configuration.
 
 Example request:
 ```http
@@ -116,7 +124,8 @@ Example response:
 ```
 
 ## POST /batch/flush
-Purpose: manually flush queued search events.
+
+Process one bounded batch. Status can be `SUCCESS`, `SKIPPED_EMPTY` or `SKIPPED_BUSY`. An error during the transaction rolls back the claims.
 
 Example request:
 ```http
@@ -134,7 +143,8 @@ Example response from [proof/batch-flush-success.json](proof/batch-flush-success
 ```
 
 ## GET /trending?window=24h&limit=5
-Purpose: return top recent searches for a selected time window.
+
+Return top recent searches for a selected time window.
 
 Example request:
 ```http
@@ -183,7 +193,8 @@ Example response from [proof/trending-output.json](proof/trending-output.json):
 ```
 
 ## GET /metrics/summary
-Purpose: summarize runtime counters and durable PostgreSQL aggregates.
+
+Request counters reset on restart. Batch totals span successful database audits. The historical field `estimatedDbWritesAvoided` counts grouped query updates, excluding queue, receipt, prefix, bucket and audit writes.
 
 Example request:
 ```http
