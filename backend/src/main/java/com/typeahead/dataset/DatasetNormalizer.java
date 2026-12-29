@@ -6,6 +6,6 @@ public final class DatasetNormalizer {
     }
 
     public static String normalizeQuery(String query) {
-        return query == null ? "" : String.join(" ", query.trim().toLowerCase().split("\\s+"));
+        return query == null ? "" : String.join(" ", query.trim().toLowerCase(java.util.Locale.ROOT).split("\\s+"));
     }
 }

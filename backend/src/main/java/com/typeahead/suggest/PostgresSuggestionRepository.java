@@ -21,8 +21,7 @@ public class PostgresSuggestionRepository implements SuggestionRepository {
             SELECT query_text, total_count
             FROM query_prefixes
             WHERE prefix = ?
-              AND normalized_query LIKE ?
-            ORDER BY total_count DESC, query_text ASC
+            ORDER BY total_count DESC, query_text ASC, query_id ASC
             LIMIT ?
             """,
             (resultSet, rowNum) -> new SuggestionItem(
@@ -30,7 +29,6 @@ public class PostgresSuggestionRepository implements SuggestionRepository {
                 resultSet.getLong("total_count")
             ),
             normalizedPrefix,
-            normalizedPrefix + "%",
             limit
         );
     }

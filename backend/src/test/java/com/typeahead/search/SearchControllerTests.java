@@ -25,7 +25,7 @@ class SearchControllerTests {
 
     @Test
     void returns200ForValidRequest() throws Exception {
-        when(searchService.search(new SearchRequest("iphone"))).thenReturn(new SearchResponse("Searched"));
+        when(searchService.search(new SearchRequest("iphone"), null)).thenReturn(new SearchResponse("Searched"));
 
         mockMvc.perform(post("/search")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -40,7 +40,7 @@ class SearchControllerTests {
 
     @Test
     void returns400ForInvalidRequest() throws Exception {
-        when(searchService.search(new SearchRequest("   ")))
+        when(searchService.search(new SearchRequest("   "), null))
             .thenThrow(new ResponseStatusException(HttpStatus.BAD_REQUEST, "query must not be empty"));
 
         mockMvc.perform(post("/search")

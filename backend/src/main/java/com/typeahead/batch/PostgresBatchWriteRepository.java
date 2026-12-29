@@ -2,7 +2,6 @@ package com.typeahead.batch;
 
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -113,7 +112,7 @@ public class PostgresBatchWriteRepository implements BatchWriteRepository {
             SET search_count = query_activity_buckets.search_count + EXCLUDED.search_count
             """,
             queryId,
-            Timestamp.valueOf(bucketStart),
+            bucketStart,
             bucketGranularity,
             countDelta
         );

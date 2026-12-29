@@ -4,8 +4,6 @@ import java.sql.Timestamp;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class BatchFlushAuditRepository {
@@ -16,7 +14,6 @@ public class BatchFlushAuditRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void insertAudit(BatchFlushResult batchFlushResult) {
         jdbcTemplate.update(
             """
